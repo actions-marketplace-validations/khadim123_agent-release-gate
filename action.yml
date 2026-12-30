@@ -1,0 +1,166 @@
+name: "Agent Release Gate"
+description: "Fail a pull request when an AI agent regresses on quality, safety, cost, or latency against a baseline."
+author: "Agent Release Gate contributors"
+
+branding:
+  icon: "shield"
+  color: "red"
+
+inputs:
+  gate:
+    description: "Path to gate.yaml, relative to working-directory"
+    required: false
+    default: "gate.yaml"
+  cases:
+    description: "Optional override for suite.cases_file, relative to working-directory"
+    required: false
+    default: ""
+  baseline:
+    description: "Optional override for baseline.path, relative to working-directory"
+    required: false
+    default: ""
+  working-directory:
+    description: "Directory that contains gate.yaml; the CLI runs from here"
+    required: false
+    default: "."
+  python-version:
+    description: "Python version used to run the gate"
+    required: false
+    default: "3.12"
+  require-baseline:
+    description: "Fail validation early when the baseline is missing or stale for the current suite"
+    required: false
+    default: "true"
+  summary-file:
+    description: "Markdown summary path, relative to working-directory"
+    required: false
+    default: "release-gate-summary.md"
+  report-file:
+    description: "JSON report path, relative to working-directory"
+    required: false
+    default: "release-gate-report.json"
+  upsert-comment:
+    description: "Post/update a pull request comment with the gate summary (pull_request events only)"
+    required: false
+    default: "true"
+  github-token:
+    description: "Token used to upsert the PR comment; needs pull-requests: write"
+    required: false
+    default: ${{ github.token }}
+  pr-number:
+    description: "Pull request number for the comment (defaults to github.event.pull_request.number)"
+    required: false
+    default: ""
+
+outputs:
+  verdict:
+    description: "passed, blocked, or baseline"
+    value: ${{ steps.summary.outputs.verdict }}
+  exit-code:
+    description: "argate run exit code: 0 passed, 1 blocked, 2 setup error"
+    value: ${{ steps.gate.outputs.exit_code }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install Agent Release Gate
+      shell: bash
+      run: |
+        python -m pip install --disable-pip-version-check --quiet "$GITHUB_ACTION_PATH"
+
+    - name: Validate gate configuration
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        INPUT_GATE: ${{ inputs.gate }}
+        INPUT_CASES: ${{ inputs.cases }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        REQUIRE_BASELINE: ${{ inputs.require-baseline }}
+      run: |
+        args=(validate --gate "$INPUT_GATE")
+        if [ -n "$INPUT_CASES" ]; then args+=(--cases "$INPUT_CASES"); fi
+        if [ -n "$INPUT_BASELINE" ]; then args+=(--baseline "$INPUT_BASELINE"); fi
+        if [ "$REQUIRE_BASELINE" = "true" ]; then args+=(--require-baseline); fi
+        argate "${args[@]}"
+
+    - name: Run release gate
+      id: gate
+      if: success()
+      continue-on-error: true
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        INPUT_GATE: ${{ inputs.gate }}
+        INPUT_CASES: ${{ inputs.cases }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        SUMMARY_FILE: ${{ inputs.summary-file }}
+        REPORT_FILE: ${{ inputs.report-file }}
+      run: |
+        set +e
+        args=(run --gate "$INPUT_GATE" --summary "$SUMMARY_FILE" --json "$REPORT_FILE")
+        if [ -n "$INPUT_CASES" ]; then args+=(--cases "$INPUT_CASES"); fi
+        if [ -n "$INPUT_BASELINE" ]; then args+=(--baseline "$INPUT_BASELINE"); fi
+        argate "${args[@]}"
+        code=$?
+        set -e
+        echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+        exit 0
+
+    - name: Read verdict
+      id: summary
+      if: always() && steps.gate.outputs.exit_code != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        REPORT_FILE: ${{ inputs.report-file }}
+      run: |
+        verdict=$(python -c "import json,sys; print(json.load(open(sys.argv[1], encoding='utf-8'))['run']['verdict'])" "$REPORT_FILE")
+        echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+
+    - name: Upsert PR comment
+      if: always() && inputs.upsert-comment == 'true' && github.event_name == 'pull_request' && steps.gate.outputs.exit_code != ''
+      continue-on-error: true
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        SUMMARY_FILE: ${{ inputs.working-directory }}/${{ inputs.summary-file }}
+        REPORT_FILE: ${{ inputs.working-directory }}/${{ inputs.report-file }}
+        PR_NUMBER: ${{ inputs.pr-number != '' && inputs.pr-number || github.event.pull_request.number }}
+      run: |
+        python "$GITHUB_ACTION_PATH/scripts/upsert_pr_comment.py" \
+          --summary "$SUMMARY_FILE" \
+          --report "$REPORT_FILE" \
+          --pr-number "$PR_NUMBER"
+
+    - name: Upload gate artifacts
+      if: always() && steps.gate.outputs.exit_code != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: agent-release-gate
+        path: |
+          ${{ inputs.working-directory }}/${{ inputs.summary-file }}
+          ${{ inputs.working-directory }}/${{ inputs.report-file }}
+        if-no-files-found: ignore
+        retention-days: 14
+
+    - name: Enforce gate result
+      if: always()
+      shell: bash
+      env:
+        GATE_EXIT: ${{ steps.gate.outputs.exit_code }}
+      run: |
+        if [ -z "$GATE_EXIT" ]; then
+          echo "::error::Agent Release Gate did not run. Check the validation step above."
+          exit 2
+        fi
+        if [ "$GATE_EXIT" = "1" ]; then
+          echo "::error::Agent Release Gate blocked this change. See the summary artifact and PR comment."
+        elif [ "$GATE_EXIT" != "0" ]; then
+          echo "::error::Agent Release Gate failed to evaluate (exit $GATE_EXIT)."
+        fi
+        exit "$GATE_EXIT"

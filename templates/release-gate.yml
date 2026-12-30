@@ -1,0 +1,62 @@
+# Copy this file to .github/workflows/agent-release-gate.yml in the repository
+# that contains your agent. Replace your-org/agent-release-gate with the action
+# location you publish (or use ./ if the action lives in the same repository).
+
+name: Agent Release Gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+# Least privilege: read the code under test, write only PR comments.
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: agent-release-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release-gate:
+    name: Agent Release Gate
+    runs-on: ubuntu-latest
+    # FORK SAFETY: fork PRs do not receive repository secrets, and pull_request
+    # workflows never run with a write token. Rather than run a secret-less
+    # evaluation that cannot reach your agent, the gate is skipped for forks.
+    # Make "Agent Release Gate" a required status check on main; a skipped fork
+    # PR then needs a maintainer to re-run it from a trusted branch or after
+    # reviewing the change. Do NOT switch to pull_request_target with a checkout
+    # of the PR head: that hands secrets to untrusted code.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+
+      # Optional: start YOUR agent here if it is not already deployed.
+      # It is code from the PR head, so it only ever sees this repo's own
+      # secrets, never secrets of forks (the job above does not run there).
+      # - name: Start agent
+      #   run: ./scripts/start-agent.sh
+      #   env:
+      #     AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}
+
+      - name: Run Agent Release Gate
+        uses: your-org/agent-release-gate@v0.1.0
+        with:
+          gate: gate.yaml
+          working-directory: .
+          upsert-comment: "true"
+          # baseline: baseline.json        # defaults to baseline.path in gate.yaml
+          # require-baseline: "true"
+        env:
+          AGENT_URL: ${{ secrets.AGENT_URL }}
+          AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}
+          JUDGE_URL: ${{ secrets.JUDGE_URL }}
+          JUDGE_API_KEY: ${{ secrets.JUDGE_API_KEY }}
+          JUDGE_MODEL: ${{ vars.JUDGE_MODEL }}
+          # Optional OTLP/JSON collector for traces:
+          # OTEL_EXPORTER_OTLP_ENDPOINT: ${{ secrets.OTEL_EXPORTER_OTLP_ENDPOINT }}
+          # OTEL_EXPORTER_OTLP_HEADERS: ${{ secrets.OTEL_EXPORTER_OTLP_HEADERS }}
+
+      # Optional: keep the gate comment in sync when the baseline is refreshed.
+      # (The action already uploads summary + report as the agent-release-gate artifact.)

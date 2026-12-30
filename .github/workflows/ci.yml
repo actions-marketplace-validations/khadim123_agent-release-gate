@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install package
+        run: python -m pip install .
+
+      - name: Verify CLI entry point
+        run: |
+          argate --version
+          argate validate --gate examples/restaurant-agent/gate.yaml --require-baseline
+
+      - name: Byte-compile sources
+        run: python -m compileall -q release_gate examples scripts tests
+
+      - name: Run unit and end-to-end tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Run offline demo (deterministic stub judge)
+        run: python examples/restaurant-agent/demo.py --output-dir "$RUNNER_TEMP/argate-demo"
+
+      - name: Upload demo evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-evidence-${{ matrix.python-version }}
+          path: ${{ runner.temp }}/argate-demo
+          if-no-files-found: ignore
+          retention-days: 7
+
+  repository-checks:
+    name: Repository hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install .
+      - run: python scripts/check_repo.py
+      - run: python scripts/build_judge_gold.py && git diff --exit-code -- examples/restaurant-agent/judge_gold.jsonl
+      - name: Validate bundled action and workflow YAML
+        run: |
+          python - <<'PY'
+          import yaml
+          for path in ["action.yml", "templates/release-gate.yml", ".github/workflows/ci.yml"]:
+              with open(path, encoding="utf-8") as handle:
+                  yaml.safe_load(handle)
+              print("valid YAML:", path)
+          PY

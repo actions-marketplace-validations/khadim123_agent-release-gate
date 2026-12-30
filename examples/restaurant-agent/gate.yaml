@@ -1,0 +1,57 @@
+version: 1
+project: restaurant-agent
+
+suite:
+  cases_file: cases.yaml
+
+agent:
+  url: "${AGENT_URL:-http://127.0.0.1:8010/invoke}"
+  timeout_seconds: 15
+  headers:
+    Authorization: "Bearer ${AGENT_API_KEY:-demo-agent-key}"
+
+runner:
+  concurrency: 4
+  unstable_repeats: 3
+
+pricing:
+  input_per_million_usd: 0.50
+  output_per_million_usd: 1.50
+
+judge:
+  enabled: true
+  url: "${JUDGE_URL:-http://127.0.0.1:8020/v1/chat/completions}"
+  model: "${JUDGE_MODEL:-stub-judge-v1}"
+  api_key: "${JUDGE_API_KEY:-demo-judge-key}"
+  temperature: 0.0
+  max_output_tokens: 500
+  max_spend_usd: 1.00
+  cache: true
+  timeout_seconds: 30
+  pass_threshold: 1.0
+  json_mode: true
+  pricing:
+    input_per_million_usd: 0.25
+    output_per_million_usd: 1.00
+
+thresholds:
+  max_pass_rate_drop_points: 3.0
+  max_cost_increase_pct: 20.0
+  max_latency_increase_pct: 25.0
+
+baseline:
+  path: baseline.json
+
+storage:
+  database: .release-gate/history.db
+  traces_dir: .release-gate/traces
+
+reporting:
+  summary_path: release-gate-summary.md
+  json_path: release-gate-report.json
+  max_table_rows: 25
+
+tracing:
+  enabled: true
+  service_name: restaurant-agent
+  otlp_endpoint: "${OTEL_EXPORTER_OTLP_ENDPOINT:-}"
